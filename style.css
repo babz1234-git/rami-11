@@ -682,3 +682,26 @@ button{ font-family: inherit; }
 @media (prefers-reduced-motion: reduce){
   *{ animation: none !important; transition: none !important; }
 }
+
+/* Glisser-déposer dans la main -----------------------------------------*/
+#jeu-main{ position: relative; }
+.main-cartes .carte{
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.marqueur-insertion{
+  position: absolute;
+  width: 4px;
+  border-radius: 3px;
+  background: var(--or-500);
+  box-shadow: 0 0 8px rgba(238,193,104,.85);
+  pointer-events: none;
+  z-index: 5;
+}
+.groupe-etalement__titre--ok{ color: var(--or-500); }
+.astuce--petite{
+  margin: 2px 4px 0;
+  font-size: .72rem;
+  opacity: .75;
+}

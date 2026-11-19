@@ -114,6 +114,10 @@ class Partie:
         # AJOUT : sert à interdire de se défausser avant d'avoir pioché,
         # et à interdire de piocher deux fois dans le même tour.
         self.a_pioche_ce_tour = False
+        # AJOUT : vrai si le joueur actif s'est étalé PENDANT ce tour-ci (et
+        # pas lors d'un tour précédent). Sert à la règle "d'un coup" : se
+        # poser puis défausser sa dernière carte dans le même tour.
+        self.etale_ce_tour = False
         self.journal = []  # AJOUT : petit fil d'activité pour l'interface
         # AJOUT : index de celui qui "distribue" cette manche. Sert à savoir
         # qui commence à jouer (toujours le joueur suivant le distributeur).
@@ -166,6 +170,7 @@ class Partie:
         distributeur = self.joueurs[self.index_distributeur]
         self.joueur_actif = (self.index_distributeur + 1) % len(self.joueurs)
         self.a_pioche_ce_tour = False
+        self.etale_ce_tour = False
 
         premier_joueur = self.joueurs[self.joueur_actif]
         if self.defausse:
@@ -187,44 +192,62 @@ class Partie:
                 return carte
         return None
 
+    def recycler_defausse_en_pioche(self):
+        """AJOUT : quand la pioche est épuisée, TOUTES les cartes qui ne sont
+        ni dans une main ni étalées sur la table (c'est-à-dire la défausse)
+        forment une nouvelle pioche — retournée telle quelle, SANS mélanger,
+        comme on le ferait avec un vrai tas : la carte défaussée en dernier
+        se retrouve tout en bas de la nouvelle pioche, et la toute première
+        carte défaussée sera la première piochée.
+
+        (Avant : la défausse était remélangée au hasard en gardant sa carte du
+        dessus — ce n'est plus le cas.) Renvoie True si une nouvelle pioche a
+        été constituée."""
+        if self.pioche or not self.defausse:
+            return False
+        # self.pioche.pop() prend la FIN de la liste : on inverse donc l'ordre
+        # de la défausse (dernière défaussée -> fond de la pioche, première
+        # défaussée -> dessus de la pioche).
+        self.pioche = list(reversed(self.defausse))
+        self.defausse = []
+        self.log(
+            f"La pioche est épuisée : la défausse ({len(self.pioche)} cartes) est retournée "
+            f"sans être mélangée pour former une nouvelle pioche."
+        )
+        return True
+
     def action_piocher(self, source):
+        # CORRECTION : renvoie (succes, message) comme les autres actions,
+        # pour pouvoir expliquer précisément un refus.
         joueur_actuel = self.joueurs[self.joueur_actif]
 
         if self.a_pioche_ce_tour:
             print("Tu as déjà pioché ce tour-ci !")
-            return False
+            return False, "Tu as déjà pioché ce tour-ci : maintenant, joue ou défausse une carte."
 
         if source == "pioche":
             if len(self.pioche) == 0:
-                # AJOUT : ceci remplace le "Évolution future" que tu avais noté.
-                # Quand la pioche est vide, on remélange la défausse dedans en
-                # gardant sa carte du dessus (celle-ci reste visible/défaussée).
-                if len(self.defausse) <= 1:
+                if not self.recycler_defausse_en_pioche():
                     print("Plus aucune carte disponible, ni en pioche ni en défausse !")
-                    return False
-                derniere = self.defausse.pop()
-                self.pioche = self.defausse
-                self.defausse = [derniere]
-                rd.shuffle(self.pioche)
-                self.log("La pioche était vide : la défausse a été remélangée.")
+                    return False, "Il n'y a plus aucune carte à piocher : la pioche et la défausse sont toutes les deux vides."
 
             carte = self.pioche.pop()
             joueur_actuel.main.append(carte)
             self.a_pioche_ce_tour = True
             self.log(f"{joueur_actuel.nom} a pioché une carte.")
-            return True
+            return True, None
 
         elif source == "defausse":
             if len(self.defausse) == 0:
                 print("La défausse est vide !")
-                return False
+                return False, "La défausse est vide : il n'y a aucune carte à reprendre."
             carte = self.defausse.pop()
             joueur_actuel.main.append(carte)
             self.a_pioche_ce_tour = True
             self.log(f"{joueur_actuel.nom} a repris {carte} dans la défausse.")
-            return True
+            return True, None
 
-        return False
+        return False, "Source de pioche invalide."
 
     def action_etaler(self, groupes_proposes):
         # CORRECTION : renvoie désormais (succes, message) au lieu d'un
@@ -247,6 +270,19 @@ class Partie:
 
             print(f"Félicitations {joueur_actuel.nom} ! Contrat validé.")
             joueur_actuel.est_etale = True
+            self.etale_ce_tour = True
+
+            # AJOUT : les cartes d'une suite sont rangées dans l'ordre réel de
+            # la suite (le moteur en a besoin pour les rajouts ultérieurs et
+            # pour distinguer un vrai "2" d'un joker) — peu importe l'ordre
+            # dans lequel le joueur les avait déposées.
+            groupes_ranges = []
+            for (type_voulu, _), groupe in zip(CONTRATS[self.niveau_actuel], groupes_proposes):
+                if type_voulu == "suite":
+                    groupes_ranges.append(normaliser_suite(groupe) or list(groupe))
+                else:
+                    groupes_ranges.append(list(groupe))
+            groupes_proposes = groupes_ranges
 
             for groupe in groupes_proposes:
                 for carte in groupe:
@@ -380,38 +416,9 @@ class Partie:
             self.fin_de_mene(joueur_actuel)
         else:
             self.joueur_actif = (self.joueur_actif + 1) % len(self.joueurs)
+            self.etale_ce_tour = False
 
         return True
-
-    def action_finir_sec(self):
-        # AJOUT : implémente le cas que tu as décrit — un joueur qui n'a
-        # jamais étalé peut, s'il a réussi à faire en sorte que TOUTE sa main
-        # se répartisse exactement selon le contrat demandé (aucune carte qui
-        # ne rentre dans aucun groupe), terminer la manche directement au lieu
-        # de se défausser. Comme il n'a jamais étalé (est_etale reste False),
-        # le bonus x2 de fin_de_mene s'applique normalement.
-        joueur_actuel = self.joueurs[self.joueur_actif]
-
-        if joueur_actuel.est_etale:
-            print(f"{joueur_actuel.nom} est déjà étalé, il ne peut pas 'finir sec'.")
-            return False, "Tu es déjà étalé : ce coup spécial n'est possible que si tu n'as encore jamais posé de groupe."
-
-        arrangement = chercher_partition_complete(joueur_actuel.main, self.niveau_actuel)
-        if arrangement is None:
-            print(f"La main de {joueur_actuel.nom} ne se répartit pas exactement selon le contrat.")
-            return (
-                False,
-                f"Ta main ne se répartit pas exactement selon le contrat demandé "
-                f"({DESCRIPTIONS_CONTRATS.get(self.niveau_actuel, '')}) sans qu'il reste une carte de côté — "
-                f"vérifie qu'aucune carte ne traîne en trop ou qu'il n'en manque pas une pour fermer un groupe.",
-            )
-
-        for groupe in arrangement:
-            self.tapis.append({"proprietaire": joueur_actuel.nom, "cartes": groupe})
-        joueur_actuel.main = []
-        self.log(f"{joueur_actuel.nom} retourne toute sa main d'un coup et termine la manche, sans jamais s'être étalé !")
-        self.fin_de_mene(joueur_actuel)
-        return True, None
 
     def fin_de_mene(self, joueur_gagnant):
         # CORRECTION : c'est l'inverse de ce que j'avais codé — le gagnant de
@@ -420,17 +427,27 @@ class Partie:
         # Comme au golf : moins on a de points, mieux c'est, et c'est le
         # score total le plus BAS qui l'emporte à la fin de la partie (voir
         # gagnant_partie ci-dessous).
-        etait_etale = joueur_gagnant.est_etale
+        # CORRECTION (remplace "Terminer main cachée") : il y a "d'un coup" quand
+        # le gagnant s'est étalé pour la PREMIÈRE fois pendant CE MÊME tour —
+        # puis a défaussé sa dernière carte. Dans ce cas, les points de chaque
+        # adversaire qui ne s'était pas étalé sont DOUBLÉS. (Un joueur déjà
+        # étalé lors d'un tour précédent ne bénéficie pas du bonus.)
+        d_un_coup = not (joueur_gagnant.est_etale and not self.etale_ce_tour)
         details_perdants = []
 
         for j in self.joueurs:
             if j != joueur_gagnant:
                 points_perdant = sum(carte.points for carte in j.main)
-                if not etait_etale:
+                # Règle exacte : un perdant n'est doublé que s'il ne s'est PAS
+                # étalé et a encore TOUTES ses cartes en main (aucune carte à
+                # lui posée sur la table).
+                a_pose_des_cartes = any(g["proprietaire"] == j.nom for g in self.tapis)
+                double = d_un_coup and not j.est_etale and not a_pose_des_cartes
+                if double:
                     points_perdant *= 2
-                    print(f"Bonus ! {joueur_gagnant.nom} a fini sec : les points de {j.nom} sont doublés !")
+                    print(f"Bonus ! {joueur_gagnant.nom} a fini d'un coup : les points de {j.nom} sont doublés !")
                 j.score += points_perdant
-                details_perdants.append({"nom": j.nom, "points": points_perdant})
+                details_perdants.append({"nom": j.nom, "points": points_perdant, "double": double})
                 print(f"{j.nom} marque {points_perdant} points ce tour-ci (score total : {j.score}).")
 
         print(f"🏆 {joueur_gagnant.nom} remporte la mène et ne marque aucun point !\n")
@@ -445,7 +462,7 @@ class Partie:
         # le prochain contrat).
         resultat = {
             "gagnant": joueur_gagnant.nom,
-            "bonus_fini_sec": not etait_etale,
+            "bonus_d_un_coup": d_un_coup,
             "details_perdants": details_perdants,
             "niveau_termine": niveau_termine,
             "description_contrat_termine": DESCRIPTIONS_CONTRATS.get(niveau_termine, ""),
@@ -515,29 +532,55 @@ class Partie:
 #     pouvoir les intercaler entre/autour des cartes réelles).
 
 
-def _sequence_valide_depuis_valeurs(valeurs_triees, nb_jokers):
+def _placements_sequence(valeurs_triees, nb_jokers):
     """Cœur du calcul pour une suite : étant donné des valeurs réelles déjà
-    triées et un nombre de jokers disponibles, dit si ça forme une suite
-    valide (trous d'une seule carte comblés un par un, jamais deux jokers
-    d'affilée)."""
-    jokers_restants = nb_jokers
+    triées (distinctes) et un nombre de jokers disponibles, renvoie la liste
+    des façons VALIDES de répartir les jokers "en trop" aux deux bouts, sous
+    forme de couples (nb_à_gauche, nb_à_droite). Liste vide = suite
+    impossible.
+
+    Règles :
+    - un trou d'une seule carte entre deux cartes réelles se comble avec UN
+      joker ; un trou plus large est impossible (il faudrait deux jokers
+      d'affilée, interdit) ;
+    - les jokers restants une fois les trous comblés vont aux extrémités, au
+      plus UN à gauche (avant la 1ère carte, si ce n'est pas déjà l'As bas)
+      et au plus UN à droite (après la dernière, si ce n'est pas déjà l'As
+      haut) : deux jokers du même côté se toucheraient.
+
+    CORRECTION (5-6-7-8-9 avec 5, 7 et 9 en jokers) : l'ancienne version
+    n'autorisait qu'UN seul joker en trop au total, alors que la règle est
+    "un par bout" — un joker à chaque extrémité est parfaitement valide."""
+    trous = 0
     for i in range(len(valeurs_triees) - 1):
         ecart = valeurs_triees[i + 1] - valeurs_triees[i]
-        if ecart == 0:
-            return False
-        elif ecart == 2:
-            if jokers_restants > 0:
-                jokers_restants -= 1
-            else:
-                return False
-        elif ecart >= 3:
-            return False
+        if ecart == 0 or ecart >= 3:
+            return []
+        if ecart == 2:
+            trous += 1
 
-    # Au plus 1 joker "en trop" (qui étend la suite au-delà du strict
-    # nécessaire) : au-delà, impossible de garantir qu'ils ne se suivent pas.
-    if jokers_restants > 1:
-        return False
-    return True
+    surplus = nb_jokers - trous
+    if surplus < 0:
+        return []
+
+    place_gauche = valeurs_triees[0] > 1
+    place_droite = valeurs_triees[-1] < 14
+
+    options = []
+    for a_gauche in (0, 1):
+        for a_droite in (0, 1):
+            if a_gauche + a_droite != surplus:
+                continue
+            if a_gauche and not place_gauche:
+                continue
+            if a_droite and not place_droite:
+                continue
+            options.append((a_gauche, a_droite))
+    return options
+
+
+def _sequence_valide_depuis_valeurs(valeurs_triees, nb_jokers):
+    return bool(_placements_sequence(valeurs_triees, nb_jokers))
 
 
 def brelan_valide(liste_cartes, taille_voulue):
@@ -639,7 +682,16 @@ def _valeurs_conceptuelles_groupe(groupe):
     conceptuelles (une par position, longueur = len(groupe)), ou None si
     le groupe ne contient aucune carte réelle exploitable."""
     reels = [(i, c.valeur) for i, c in enumerate(groupe) if c.valeur not in (0, 2)]
+
     if not reels:
+        # Cas rare : le groupe ne contient que des Jokers et des "2" (ex :
+        # Joker, 2 de Carreau, Joker = 1-2-3 avec le 2 à sa vraie place). Le
+        # seul point d'ancrage possible est alors un "2" utilisé comme vraie
+        # carte de valeur 2 : on prend le premier qui laisse la suite
+        # commencer à 1 ou plus.
+        for i, c in enumerate(groupe):
+            if c.valeur == 2 and 2 - i >= 1:
+                return [(2 - i) + k for k in range(len(groupe))]
         return None
 
     for as_haut in (False, True):
@@ -651,6 +703,53 @@ def _valeurs_conceptuelles_groupe(groupe):
     return None
 
 
+def _analyser_groupe_suite(groupe):
+    """AJOUT : pour un groupe de suite déjà posé (cartes DANS L'ORDRE de la
+    suite), dit pour CHAQUE position quelle valeur elle représente et si la
+    carte qui s'y trouve joue le rôle d'un JOKER ou d'une VRAIE carte.
+
+    C'est ce qui permet de distinguer un "2 de Carreau" posé comme vraie carte
+    à sa place naturelle (2-3-4-5 de Carreau) d'un "2" qui sert de joker : un
+    2 est une vraie carte quand (a) la valeur de sa position est 2 et (b) il
+    est de la couleur de la suite. Un Joker, lui, est toujours un joker.
+    (Demande : "si c'est un 3 de la même couleur à côté du 2, alors ce 2 est
+    à sa place normale, il n'est pas un joker".)
+
+    Renvoie {"valeurs": [...], "joker": [bool, ...], "couleur": str} ou None
+    si le groupe n'est pas analysable."""
+
+    def construire(valeurs, couleur):
+        jokers = []
+        for carte, v in zip(groupe, valeurs):
+            if carte.valeur == 0:
+                jokers.append(True)
+            elif carte.valeur == 2:
+                jokers.append(not (v == 2 and carte.couleur == couleur))
+            else:
+                jokers.append(False)
+        return {"valeurs": valeurs, "joker": jokers, "couleur": couleur}
+
+    couleur_sure = next((c.couleur for c in groupe if c.valeur not in (0, 2)), None)
+    if couleur_sure is not None:
+        valeurs = _valeurs_conceptuelles_groupe(groupe)
+        return construire(valeurs, couleur_sure) if valeurs else None
+
+    # Cas rare : le groupe ne contient que des Jokers et des "2" (ex : Joker,
+    # 2 de Carreau, Joker = 1-2-3 avec le 2 à sa vraie place). Il n'y a alors
+    # aucune carte "sans ambiguïté" pour s'ancrer : l'ancre est forcément un
+    # "2" utilisé comme vraie carte (valeur 2). On essaie chaque "2" et on garde
+    # la lecture où aucun joker n'en touche un autre (c'est la seule
+    # lecture que le moteur ait pu produire).
+    for i, carte in enumerate(groupe):
+        if carte.valeur != 2 or 2 - i < 1:
+            continue
+        valeurs = [(2 - i) + k for k in range(len(groupe))]
+        analyse = construire(valeurs, carte.couleur)
+        if not any(a and b for a, b in zip(analyse["joker"], analyse["joker"][1:])):
+            return analyse
+    return None
+
+
 def _extension_suite_ok(groupe_existant, nouvelle_carte, position):
     """AJOUT : un groupe déjà posé sur la table est, par construction, déjà
     une suite valide SANS trou interne ouvert (sinon il n'aurait pas été
@@ -659,44 +758,115 @@ def _extension_suite_ok(groupe_existant, nouvelle_carte, position):
     si nouvelle_carte peut prolonger le côté demandé ('debut' ou 'fin').
 
     Règles respectées :
-    - une carte réelle ne doit jamais pouvoir prendre la place d'un joker
-      qui occupe déjà cette extrémité (ex: 5,6,7,[joker pour 8] -> un vrai 8
-      est refusé, le joker représente déjà ce 8) ;
-    - deux jokers ne doivent jamais se toucher — mais CETTE restriction ne
-      s'applique QUE quand la nouvelle carte est elle-même un joker/2. Une
-      carte RÉELLE peut parfaitement prolonger un groupe dont le bord est
-      déjà un joker (ex: As de Carreau avant un 2 de Pique utilisé comme
-      joker en tête d'une suite de Carreau) — c'était le bug corrigé ici,
-      l'ancienne version refusait ça à tort pour toute carte, réelle ou pas."""
+    - une carte RÉELLE (à la bonne valeur et de la bonne couleur) peut
+      toujours prolonger un bord, même si ce bord est occupé par un joker ;
+    - un JOKER ne doit jamais se retrouver à côté d'un autre joker. Mais ce
+      qui compte est le RÔLE de la carte du bord, pas son apparence : un "2 de
+      Carreau" posé à sa place naturelle dans 2-3-4-5 de Carreau est une vraie
+      carte, pas un joker — on peut donc mettre un joker juste avant lui
+      (correction : l'ancienne version le prenait pour un joker et refusait) ;
+    - un "2" qui arrive à la place de la valeur 2, dans la couleur de la
+      suite, est lui-même une vraie carte (donc pas concerné par la règle
+      "pas à côté d'un joker")."""
     if not groupe_existant:
         return False
 
-    carte_bord = groupe_existant[0] if position == "debut" else groupe_existant[-1]
-
-    if nouvelle_carte.valeur in (0, 2) and carte_bord.valeur in (0, 2):
-        # Un joker/2 ne doit jamais se retrouver à côté d'un autre joker/2.
+    analyse = _analyser_groupe_suite(groupe_existant)
+    if not analyse:
         return False
 
-    valeurs = _valeurs_conceptuelles_groupe(groupe_existant)
-    if not valeurs:
-        return False
-    v_bord = valeurs[0] if position == "debut" else valeurs[-1]
+    index_bord = 0 if position == "debut" else -1
+    v_bord = analyse["valeurs"][index_bord]
+    bord_est_joker = analyse["joker"][index_bord]
     v_attendue = v_bord - 1 if position == "debut" else v_bord + 1
 
-    if nouvelle_carte.valeur in (0, 2):
-        # Un joker/2 peut représenter n'importe quelle valeur manquante,
-        # tant qu'elle reste dans la plage 1 (As bas) à 14 (As haut).
-        return 1 <= v_attendue <= 14
-
-    couleur_ref = next((c.couleur for c in groupe_existant if c.valeur not in (0, 2)), None)
-    if couleur_ref is not None and nouvelle_carte.couleur != couleur_ref:
+    if not (1 <= v_attendue <= 14):
         return False
 
-    if nouvelle_carte.valeur == v_attendue:
+    couleur_ref = analyse["couleur"]
+    bonne_couleur = couleur_ref is None or nouvelle_carte.couleur == couleur_ref
+
+    if nouvelle_carte.valeur == 0:
+        carte_reelle_possible = False
+        joker_possible = True
+    elif nouvelle_carte.valeur == 2:
+        carte_reelle_possible = bonne_couleur and v_attendue == 2
+        joker_possible = True
+    else:
+        carte_reelle_possible = bonne_couleur and (
+            nouvelle_carte.valeur == v_attendue
+            or (v_attendue == 14 and nouvelle_carte.valeur == 1)
+        )
+        joker_possible = False
+
+    if carte_reelle_possible:
         return True
-    if v_attendue == 14 and nouvelle_carte.valeur == 1:
-        return True  # As haut après un Roi
+    if joker_possible:
+        # Un joker/2 peut représenter n'importe quelle valeur manquante, tant
+        # qu'il ne touche pas un autre joker.
+        return not bord_est_joker
     return False
+
+
+def normaliser_suite(cartes):
+    """AJOUT : renvoie les cartes d'une suite VALIDE rangées dans l'ordre réel
+    de la suite (jokers/2 aux bonnes places : dans les trous, puis un par bout
+    au plus), ou None si ce n'est pas une suite valide.
+
+    Pourquoi : tout le reste du moteur (rajouts, distinction vrai 2 / joker)
+    suppose que les cartes d'une suite posée sur la table sont DANS L'ORDRE.
+    Or le joueur les dépose dans la fenêtre d'étalement dans l'ordre qu'il
+    veut. On remet donc de l'ordre à l'étalement. Quand plusieurs rangements
+    valides existent, on garde celui qui ressemble le plus à l'ordre choisi
+    par le joueur (s'il avait déjà rangé sa suite correctement, rien ne
+    bouge)."""
+    cartes = list(cartes)
+    jokers_purs = [c for c in cartes if c.valeur == 0]
+    deux = [c for c in cartes if c.valeur == 2]
+    autres = [c for c in cartes if c.valeur not in (0, 2)]
+    position_voulue = {c.id: i for i, c in enumerate(cartes)}
+
+    meilleur = None
+    meilleur_score = -1
+
+    for choix in itertools.product([False, True], repeat=len(deux)):
+        reelles = list(autres)
+        jokers = list(jokers_purs)
+        for comme_vraie_carte, carte in zip(choix, deux):
+            (reelles if comme_vraie_carte else jokers).append(carte)
+
+        if not reelles:
+            continue
+        couleur = reelles[0].couleur
+        if any(c.couleur != couleur for c in reelles):
+            continue
+
+        for as_haut in (False, True):
+            if as_haut and not any(c.valeur == 1 for c in reelles):
+                continue
+            avec_valeur = sorted(
+                ((14 if (as_haut and c.valeur == 1) else c.valeur, c) for c in reelles),
+                key=lambda t: t[0],
+            )
+            valeurs = [v for v, _ in avec_valeur]
+            for a_gauche, a_droite in _placements_sequence(valeurs, len(jokers)):
+                # On range les jokers dans l'ordre où le joueur les avait mis.
+                jokers_dispo = sorted(jokers, key=lambda c: position_voulue[c.id])
+                sequence = []
+                if a_gauche:
+                    sequence.append(jokers_dispo.pop(0))
+                for i, (v, carte) in enumerate(avec_valeur):
+                    sequence.append(carte)
+                    if i + 1 < len(avec_valeur) and avec_valeur[i + 1][0] - v == 2:
+                        sequence.append(jokers_dispo.pop(0))
+                if a_droite:
+                    sequence.append(jokers_dispo.pop(0))
+
+                score = sum(1 for i, c in enumerate(sequence) if position_voulue[c.id] == i)
+                if score > meilleur_score:
+                    meilleur, meilleur_score = sequence, score
+
+    return meilleur
 
 
 # =========================================================================
@@ -742,19 +912,36 @@ def _diagnostiquer_sequence(valeurs_triees, nb_jokers):
                 f"qu'un trou d'une seule carte à la fois."
             )
 
-    if jokers_restants > 1:
-        return (
-            f"Il te reste {jokers_restants} joker(s) de trop pour cette suite : au-delà d'un seul "
-            f"joker en plus du nécessaire, deux d'entre eux se retrouveraient forcément côte à côte."
-        )
+    if jokers_restants > 0:
+        place_gauche = valeurs_triees[0] > 1
+        place_droite = valeurs_triees[-1] < 14
+        places = int(place_gauche) + int(place_droite)
+        if jokers_restants > places:
+            if places == 2:
+                return (
+                    f"Tu as {jokers_restants} joker(s) en plus de ceux qui comblent les trous : on ne peut en "
+                    f"placer qu'un seul avant la première carte et un seul après la dernière (sinon deux "
+                    f"jokers se toucheraient), donc {jokers_restants - places} de trop."
+                )
+            if places == 1:
+                cote = "avant la première carte" if place_gauche else "après la dernière carte"
+                return (
+                    f"Tu as {jokers_restants} joker(s) en plus de ceux qui comblent les trous, mais il n'y a "
+                    f"de place que pour un seul, {cote} (l'autre bout de la suite est déjà l'As) : "
+                    f"{jokers_restants - places} de trop."
+                )
+            return (
+                "Cette suite va déjà de l'As à l'As : il n'y a plus aucune place pour un joker "
+                "supplémentaire au bout."
+            )
     return None
 
 
 def diagnostiquer_brelan(cartes, taille_voulue):
     """Explique pourquoi `cartes` ne forme pas un brelan valide de
     `taille_voulue` cartes. À n'appeler qu'après un échec de brelan_valide."""
-    if len(cartes) != taille_voulue:
-        return f"il faut exactement {taille_voulue} carte{'s' if taille_voulue > 1 else ''} pour ce brelan (tu en as {len(cartes)})."
+    if len(cartes) < taille_voulue:
+        return f"il faut au moins {taille_voulue} cartes pour ce brelan (tu en as {len(cartes)}) — tu peux en mettre plus, mais pas moins."
 
     jokers = [c for c in cartes if c.valeur in (0, 2)]
     normales = [c for c in cartes if c.valeur not in (0, 2)]
@@ -778,8 +965,8 @@ def diagnostiquer_brelan(cartes, taille_voulue):
 def diagnostiquer_suite(cartes, taille_voulue):
     """Explique pourquoi `cartes` ne forme pas une suite valide de
     `taille_voulue` cartes. À n'appeler qu'après un échec de suite_valide."""
-    if len(cartes) != taille_voulue:
-        return f"il faut exactement {taille_voulue} carte{'s' if taille_voulue > 1 else ''} pour cette suite (tu en as {len(cartes)})."
+    if len(cartes) < taille_voulue:
+        return f"il faut au moins {taille_voulue} cartes pour cette suite (tu en as {len(cartes)}) — tu peux en mettre plus, mais pas moins."
 
     jokers_purs = [c for c in cartes if c.valeur == 0]
     deux = [c for c in cartes if c.valeur == 2]
@@ -809,13 +996,12 @@ def diagnostiquer_suite(cartes, taille_voulue):
 
         valeurs = sorted(c.valeur for c in cartes_normales)
         raison = _diagnostiquer_sequence(valeurs, nb_jokers)
-        if raison is None and 1 in valeurs:
-            valeurs_haut = sorted(14 if v == 1 else v for v in valeurs)
-            raison_haut = _diagnostiquer_sequence(valeurs_haut, nb_jokers)
-            if raison_haut is None:
-                return None  # en fait valide (ne devrait pas arriver)
-        elif raison is None:
+        if raison is None:
             return None  # en fait valide (ne devrait pas arriver)
+        if 1 in valeurs:
+            valeurs_haut = sorted(14 if v == 1 else v for v in valeurs)
+            if _diagnostiquer_sequence(valeurs_haut, nb_jokers) is None:
+                return None  # en fait valide avec l'As en carte haute
 
         if meilleure_raison is None:
             meilleure_raison = raison
@@ -874,8 +1060,19 @@ def diagnostiquer_rajout_carte_reelle(groupe_cible, carte):
     essayée en 'debut' ou en 'fin' (les deux ont déjà échoué à ce stade)."""
     if _groupe_est_brelan(groupe_cible):
         normales = [c for c in groupe_cible if c.valeur not in (0, 2)]
-        if normales and carte.valeur != normales[0].valeur:
-            return f"Ce groupe est un brelan de {_nom_valeur_conceptuelle(normales[0].valeur)} : {carte} ne peut pas s'y ajouter."
+        nom_brelan = _nom_valeur_conceptuelle(normales[0].valeur)
+        jokers = [c for c in groupe_cible if c.valeur in (0, 2)]
+        if carte.valeur in (0, 2):
+            # CORRECTION : un Joker ou un "2" ajouté à un brelan sert de joker,
+            # il n'a pas à "avoir la valeur du brelan". Le vrai motif du refus
+            # est le nombre de jokers déjà présents.
+            return (
+                f"Ce brelan de {nom_brelan} contient déjà {len(jokers)} joker(s) (jokers et 2 compris) pour "
+                f"{len(normales)} carte(s) réelle(s) : c'est le maximum (un joker de plus que de cartes "
+                f"réelles). Un joker de plus se retrouverait à côté d'un autre joker, ce qui est interdit."
+            )
+        if carte.valeur != normales[0].valeur:
+            return f"Ce groupe est un brelan de {nom_brelan} : {carte} ne peut pas s'y ajouter (il faut un {nom_brelan}, ou un joker)."
         return "Il y a déjà trop de jokers dans ce brelan pour en ajouter un de plus sans qu'ils ne se touchent."
 
     couleur_ref = next((c.couleur for c in groupe_cible if c.valeur not in (0, 2)), None)
@@ -905,21 +1102,66 @@ def diagnostiquer_rajout_joker(groupe_cible, carte, position):
     côté demandé ('debut' ou 'fin') — pour un groupe qui n'est pas un
     brelan (un brelan ne demande pas de position, voir
     diagnostiquer_rajout_carte_reelle pour ce cas)."""
-    carte_bord = groupe_cible[0] if position == "debut" else groupe_cible[-1]
-    if carte_bord.valeur in (0, 2):
-        return "Un joker ne peut jamais se retrouver juste à côté d'un autre joker : il y en a déjà un à cet endroit."
-
-    valeurs = _valeurs_conceptuelles_groupe(groupe_cible)
-    if not valeurs:
+    analyse = _analyser_groupe_suite(groupe_cible)
+    if not analyse:
         return "Ce groupe ne contient pas assez de cartes réelles pour savoir où le prolonger."
 
-    v_bord = valeurs[0] if position == "debut" else valeurs[-1]
+    index_bord = 0 if position == "debut" else -1
+    v_bord = analyse["valeurs"][index_bord]
     v_attendue = v_bord - 1 if position == "debut" else v_bord + 1
     if not (1 <= v_attendue <= 14):
         cote = "avant l'As" if v_attendue < 1 else "après l'As en carte haute"
         return f"Cette suite est déjà complète de ce côté : il n'y a rien {cote}."
 
+    # CORRECTION : on regarde le RÔLE de la carte du bord (vraie carte ou
+    # joker), pas son apparence — un "2" à sa place naturelle est une vraie
+    # carte et n'empêche pas d'ajouter un joker juste à côté.
+    if analyse["joker"][index_bord]:
+        carte_bord = groupe_cible[index_bord]
+        endroit = "au début" if position == "debut" else "à la fin"
+        return (
+            f"Un joker ne peut jamais se retrouver juste à côté d'un autre joker : "
+            f"« {carte_bord} » joue déjà le rôle d'un joker {endroit} de cette suite "
+            f"(il représente le {_nom_valeur_conceptuelle(v_bord)})."
+        )
+
     return None  # ne devrait pas arriver si on appelle ça après un échec confirmé
+
+
+def diagnostiquer_rajout_joker_deux_cotes(groupe_cible, carte):
+    """AJOUT : message UNIQUE quand un joker ne peut aller ni au début ni à la
+    fin d'une suite (au lieu d'accoler deux phrases presque identiques)."""
+    analyse = _analyser_groupe_suite(groupe_cible)
+    if not analyse:
+        return "Ce groupe ne contient pas assez de cartes réelles pour savoir où le prolonger."
+
+    motifs = {}
+    for position, index_bord in (("debut", 0), ("fin", -1)):
+        v_bord = analyse["valeurs"][index_bord]
+        v_attendue = v_bord - 1 if position == "debut" else v_bord + 1
+        if not (1 <= v_attendue <= 14):
+            motifs[position] = ("complet", None)
+        elif analyse["joker"][index_bord]:
+            motifs[position] = ("joker", groupe_cible[index_bord])
+        else:
+            motifs[position] = ("ok", None)
+
+    debut, fin = motifs["debut"], motifs["fin"]
+    if debut[0] == "joker" and fin[0] == "joker":
+        return (
+            f"Un joker ne peut jamais se retrouver juste à côté d'un autre joker : cette suite a déjà "
+            f"un joker à chaque bout (« {debut[1]} » au début, « {fin[1]} » à la fin), il n'y a plus de place pour en ajouter un."
+        )
+    if debut[0] == "complet" and fin[0] == "complet":
+        return "Cette suite est déjà complète des deux côtés : rien avant l'As, rien après l'As en carte haute."
+
+    morceaux = []
+    for nom_cote, (motif, carte_bord) in (("au début", debut), ("à la fin", fin)):
+        if motif == "joker":
+            morceaux.append(f"« {carte_bord} » joue déjà le rôle d'un joker {nom_cote} (et deux jokers ne peuvent pas se toucher)")
+        elif motif == "complet":
+            morceaux.append(f"la suite est déjà complète {nom_cote}" + (" (rien avant l'As)" if nom_cote == "au début" else " (rien après l'As en carte haute)"))
+    return "Impossible d'ajouter ce joker : " + ", et ".join(morceaux) + "."
 
 
 def verifier_contrat(niveau_actuel, groupes_proposes):
@@ -959,58 +1201,3 @@ def verifier_contrat_toute_permutation(niveau_actuel, groupes_proposes):
         if verifier_contrat(niveau_actuel, list(arrangement)):
             return list(arrangement)
     return None
-
-
-def chercher_partition_complete(cartes, niveau_actuel):
-    # AJOUT : pour "finir sec" (voir action_finir_sec), il faut vérifier s'il
-    # existe une façon de répartir TOUTES les cartes de la main en groupes qui
-    # correspondent exactement au contrat demandé — sans qu'aucune carte ne
-    # reste de côté. C'est un problème de partition : on essaie, carte par
-    # carte, de la placer dans un groupe déjà commencé ou d'en ouvrir un
-    # nouveau (dans la limite du nombre de groupes attendus par le contrat).
-    #
-    # Astuce de performance : on n'ouvre jamais un groupe "au hasard", on
-    # ouvre toujours le groupe vide de plus petit index disponible. Ça évite
-    # d'explorer plein de fois la même répartition juste réétiquetée
-    # (mettre A dans le groupe 1 et B dans le groupe 2, ou l'inverse, revient
-    # au même puisque verifier_contrat_toute_permutation essaie de toute façon
-    # tous les arrangements). Avec une main de 12 cartes et jusqu'à 3 groupes
-    # (le contrat le plus exigeant), ça reste très rapide.
-    contrat = CONTRATS.get(niveau_actuel)
-    if not contrat:
-        return None
-
-    nb_groupes = len(contrat)
-    cartes = list(cartes)
-
-    if len(cartes) < sum(taille for _, taille in contrat):
-        return None  # pas assez de cartes pour espérer remplir le contrat
-
-    resultat = {"arrangement": None}
-
-    def explorer(index, groupes, nb_ouverts):
-        if resultat["arrangement"] is not None:
-            return
-        if index == len(cartes):
-            if nb_ouverts == nb_groupes:
-                arrangement = verifier_contrat_toute_permutation(niveau_actuel, groupes)
-                if arrangement is not None:
-                    resultat["arrangement"] = [list(g) for g in arrangement]
-            return
-
-        carte = cartes[index]
-
-        for i in range(nb_ouverts):
-            groupes[i].append(carte)
-            explorer(index + 1, groupes, nb_ouverts)
-            groupes[i].pop()
-            if resultat["arrangement"] is not None:
-                return
-
-        if nb_ouverts < nb_groupes:
-            groupes[nb_ouverts].append(carte)
-            explorer(index + 1, groupes, nb_ouverts + 1)
-            groupes[nb_ouverts].pop()
-
-    explorer(0, [[] for _ in range(nb_groupes)], 0)
-    return resultat["arrangement"]

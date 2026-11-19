@@ -285,8 +285,9 @@ def on_piocher(data):
     if source not in ("pioche", "defausse"):
         return erreur("Source de pioche invalide.")
 
-    if not partie.action_piocher(source):
-        return erreur("Impossible de piocher ici pour le moment.")
+    ok, message = partie.action_piocher(source)
+    if not ok:
+        return erreur(message or "Impossible de piocher ici pour le moment.")
     diffuser_etat(salle["code"])
 
 
@@ -380,14 +381,7 @@ def on_verifier_positions_rajout(data):
     if not positions["debut"] and not positions["fin"]:
         carte = joueur_actuel.main[index_carte]
         groupe_cible = partie.tapis[int(index_groupe)]["cartes"]
-        raison_debut = ge.diagnostiquer_rajout_joker(groupe_cible, carte, "debut")
-        raison_fin = ge.diagnostiquer_rajout_joker(groupe_cible, carte, "fin")
-        if raison_debut == raison_fin or not raison_fin:
-            message = raison_debut
-        elif not raison_debut:
-            message = raison_fin
-        else:
-            message = f"{raison_debut} {raison_fin}"
+        message = ge.diagnostiquer_rajout_joker_deux_cotes(groupe_cible, carte)
     emit("positions_rajout", {"carte_id": carte_id, "index_groupe": index_groupe, **positions, "message": message})
 
 
@@ -413,26 +407,6 @@ def on_defausser(data):
         return erreur("Défausse refusée.")
     diffuser_etat(salle["code"])
 
-
-@socketio.on("finir_sec")
-def on_finir_sec(data):
-    # AJOUT : terminer la manche en révélant toute sa main d'un coup, sans
-    # jamais s'être étalé (voir action_finir_sec dans game_engine.py). Le
-    # calcul peut prendre jusqu'à une seconde ou deux dans les pires cas
-    # (contrat à 3 groupes, main de 12 cartes), ce qui reste largement
-    # acceptable pour une action volontaire et ponctuelle du joueur.
-    contexte = _contexte_action(data)
-    if not contexte:
-        return
-    salle, partie, pseudo = contexte
-
-    if not partie.a_pioche_ce_tour:
-        return erreur("Pioche d'abord une carte avant de tenter de finir.")
-
-    ok, message = partie.action_finir_sec()
-    if not ok:
-        return erreur(message or "Ta main ne se répartit pas exactement selon le contrat : impossible de finir maintenant.")
-    diffuser_etat(salle["code"])
 
 
 @socketio.on("disconnect")

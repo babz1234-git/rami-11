@@ -75,9 +75,11 @@ Après tes retours en conditions réelles :
 - **Réordonner sa main** : toucher une carte la sélectionne et fait
   apparaître deux flèches ◀ ▶ pour l'échanger avec sa voisine. Ça marche à
   tout moment, même hors de ton tour, pour organiser tranquillement sa main.
-  J'ai délibérément évité le glisser-déposer ici : la main défile
+  J'avais d'abord délibérément évité le glisser-déposer ici : la main défile
   horizontalement sur mobile, et le glisser serait rentré en conflit avec ce
-  défilement au toucher.
+  défilement au toucher. *(Mis à jour le 19 novembre : le glisser-déposer
+  existe maintenant aussi, avec un appui long sur mobile pour justement
+  ne pas gêner le défilement — voir section 12.)*
 - **Glisser-déposer pour s'étaler** : dans la fenêtre "S'étaler", tu peux
   maintenant glisser une carte directement sur un groupe (en plus du clic en
   deux temps qui reste disponible). Cette fois pas de conflit de défilement
@@ -130,6 +132,8 @@ premier (il peut prendre cette carte ou piocher, comme à n'importe quel
 tour). Le rôle de distributeur tourne d'un joueur à chaque manche.
 
 **B. "Finir sec" (terminer sans jamais s'étaler) n'était pas possible.**
+*(Remplacé le 19 novembre : le bouton "Terminer (main cachée)" n'existe plus,
+il est remplacé par la règle "d'un coup" — voir section 12.)*
 C'est le scénario que tu décris avec les 4 et les 7 : un joueur qui garde
 tout caché en main, accumule uniquement les cartes de ses futurs groupes, et
 qui — une fois que sa main entière (après avoir pioché) se répartit
@@ -297,7 +301,9 @@ si tu préfères exiger au moins une carte "normale" par groupe.
 Ton code laissait un commentaire `# Évolution future : retourner la
 défausse` — je l'ai implémenté dans `action_piocher` : quand la pioche est
 vide, on remélange la défausse dedans (en gardant sa carte du dessus). Sans
-ça, une partie qui traîne un peu finirait par se bloquer.
+ça, une partie qui traîne un peu finirait par se bloquer. *(Remplacé le 19
+novembre : la défausse n'est plus mélangée, elle est retournée dans l'ordre
+— voir section 12.)*
 
 Aucun de ces points n'empêchait ton code de fonctionner pour l'usage que tu
 en faisais (un script Python que tu pilotais toi-même) — ce sont des choses
@@ -463,3 +469,85 @@ Toutes les corrections ci-dessus ont été vérifiées avec des tests
 automatisés (moteur de jeu + simulation complète dans un navigateur), et les
 anciens scénarios de bugs des passes précédentes ont été rejoués pour
 confirmer qu'aucun n'a été cassé par ces changements.
+
+## 12. Corrections du 19 novembre (6e passe)
+
+**1. Suite refusée alors qu'elle était bonne : "5-6-7-8-9" avec le 5, le 7 et
+le 9 en jokers (et le même problème pour 7-8-9-10-11 avec un 2 à chaque bout).**
+Ce n'était pas la taille du groupe, contrairement à ce que le message
+laissait croire. Le moteur n'acceptait qu'UN SEUL joker "en trop" (au-delà de
+ceux qui comblent un trou) dans une suite, par peur que deux jokers se
+touchent. Or la vraie règle est : un joker au plus à CHAQUE bout (un avant la
+première carte, un après la dernière), et jamais deux d'affilée. J'ai
+réécrit ce calcul (`_placements_sequence`) : il accepte maintenant jusqu'à un
+joker en trop de chaque côté, en tenant compte des limites (pas de place
+avant l'As bas ni après l'As haut). Je l'ai vérifié contre une vérification
+indépendante écrite à part sur 6 000 mains aléatoires : zéro divergence.
+
+**2. Le message d'erreur disait "il faut exactement 3 cartes" alors que les
+groupes plus grands que le minimum sont autorisés.**
+Les nombres du contrat ("suite de 3", "brelan de 3"...) sont des MINIMUMS :
+le moteur les a toujours traités ainsi (c'est pour ça que ton étalement à 4
+cartes est passé sans problème sur ton téléphone), mais le texte d'erreur
+disait "exactement" et masquait le vrai motif (les jokers, point 1). Le message
+dit maintenant "au moins N cartes — tu peux en mettre plus, mais pas moins", et
+n'apparaît plus que si le groupe est réellement trop petit. Les zones de la
+fenêtre "S'étaler" affichent "Suite — 5 cartes (minimum 3)". C'est ce qui
+expliquait aussi ta différence PC / téléphone : sur le PC ton groupe de 5
+contenait 2 jokers en trop selon l'ancienne règle, sur le téléphone ton groupe
+de 4 n'en avait pas.
+
+**3. Un 2 posé à sa place normale est une vraie carte, pas un joker.**
+Dans ta capture du téléphone (2♦ 3♦ 4♦ 5♦ puis un 2♣), le moteur prenait le
+2♦ du bord pour un joker et refusait d'ajouter un joker juste avant. Il
+analyse maintenant le RÔLE de chaque carte (`_analyser_groupe_suite`) : un 2
+est une vraie carte si la valeur de sa place est 2 ET qu'il est de la couleur
+de la suite (comme tu l'as décrit : un 3 de la même couleur à côté). Ici le
+2♦ est donc une vraie carte, le 2♣ en fin de suite reste un joker, et le
+joker ne peut aller qu'au début : le jeu le place tout seul, sans poser de
+question. Au passage, les cartes d'une suite sont maintenant REMISES DANS
+L'ORDRE à l'étalement (peu importe l'ordre où tu les as posées dans la
+fenêtre) : tout le reste du moteur en dépend.
+
+**4. Message d'erreur quand tu ajoutes un 2 à un brelan de 7 déjà plein de
+jokers.**
+Il disait que le 2 "ne peut pas s'y ajouter" comme si c'était à cause de sa
+valeur ; le vrai motif est que le brelan a déjà le maximum de jokers (un de
+plus que de cartes réelles). Le message l'explique maintenant. Quand un joker
+ne peut aller ni au début ni à la fin d'une suite, un seul message clair
+remplace les deux phrases accolées d'avant.
+
+**5. "Terminer (main cachée)" supprimé, remplacé par la règle "d'un coup".**
+Le bouton exigeait que toute la main se répartisse exactement selon le
+contrat (et subissait le même défaut de règle que le point 1, d'où ton
+refus). Il n'existe plus. À la place : si tu t'étales avec le bouton normal
+"S'étaler" pour la première fois pendant un tour, puis que tu défausses ta
+dernière carte dans CE MÊME tour, c'est "d'un coup" : les points de
+l'adversaire sont doublés s'il ne s'était pas étalé (un adversaire déjà
+étalé ne double pas). Les rajouts entre l'étalement et la dernière défausse
+comptent aussi. Si tu t'étais étalé à un tour précédent, pas de bonus.
+**Règle du doublement (confirmée par toi le 19 novembre)** : les points d'un
+adversaire J1 ne sont doublés que si un autre joueur finit "d'un coup", ET que
+J1 ne s'est pas étalé ET qu'il a encore toutes ses cartes en main (aucune
+carte à lui posée sur la table). Chaque adversaire est évalué séparément.
+
+**6. Pioche épuisée.**
+Avant : la défausse était remélangée au hasard en gardant sa carte du dessus.
+Maintenant : toutes les cartes qui ne sont ni en main ni étalées (donc la
+défausse) forment la nouvelle pioche, retournée SANS mélange comme un vrai
+tas : la dernière carte défaussée se retrouve tout en bas, la toute première
+défaussée est la première piochée. Ça se déclenche au moment où quelqu'un
+pioche dans la pioche vide (tu peux toujours reprendre la carte du dessus de
+la défausse à la place). L'interface prévient dans ce cas. Si la pioche ET
+la défausse sont vides (quasi impossible), un message l'explique.
+
+**7. Glisser-déposer dans la main.**
+À la souris : attrape une carte et glisse-la ; un trait doré montre où elle
+s'insère. Sur téléphone : APPUI LONG sur la carte puis glisse (un balayage
+rapide continue de faire défiler la main normalement). La main défile toute
+seule quand tu approches d'un bord. Les flèches ◀ ▶ restent disponibles.
+
+Tests : moteur (cas de tes captures + 6 000 mains aléatoires contre une
+vérification indépendante), puis navigateur (étalements, rajouts, messages,
+pioche retournée, règle "d'un coup", glisser-déposer à la souris ET au doigt
+simulé), et rejeu des scénarios des passes précédentes.

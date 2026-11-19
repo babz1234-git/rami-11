@@ -410,6 +410,12 @@ function rendreTable(etat) {
 
   // Pioche / défausse
   el("jeu-nb-pioche").textContent = etat.pioche_count;
+  const piocheEpuisee = etat.pioche_count === 0;
+  el("btn-piocher-pioche").title = !piocheEpuisee
+    ? "Piocher une carte"
+    : (etat.defausse_count > 0
+      ? "Pioche épuisée : en piochant ici, la défausse est retournée (sans mélange) pour former une nouvelle pioche"
+      : "Plus aucune carte");
   const nouvelleCarteDefausse = etat.defausse_top
     ? creerElementCarte(etat.defausse_top, { miniature: true })
     : Object.assign(document.createElement("span"), { className: "carte carte--vide", textContent: "—" });
@@ -417,7 +423,7 @@ function rendreTable(etat) {
   el("jeu-carte-defausse").replaceWith(nouvelleCarteDefausse);
 
   const peutPiocher = monTour && !etat.a_pioche_ce_tour;
-  el("btn-piocher-pioche").disabled = !peutPiocher;
+  el("btn-piocher-pioche").disabled = !peutPiocher || (piocheEpuisee && etat.defausse_count === 0);
   el("btn-piocher-defausse").disabled = !peutPiocher || !etat.defausse_top;
 
   // Tapis — AJOUT : regroupé par "zone" de joueur (demande explicite : on
@@ -463,31 +469,41 @@ function rendreTable(etat) {
   // Boutons d'action
   const peutAgir = monTour && etat.a_pioche_ce_tour;
   // AJOUT : il faut toujours garder une carte "morte" à défausser pour
-  // terminer — impossible de s'étaler/rajouter/finir sec avec sa toute
-  // dernière carte (le serveur le refuserait de toute façon, mais autant
-  // le rendre clair tout de suite plutôt que de laisser cliquer dans le vide).
+  // terminer — impossible de s'étaler/rajouter avec sa toute dernière carte
+  // (le serveur le refuserait de toute façon, mais autant le rendre clair
+  // tout de suite plutôt que de laisser cliquer dans le vide).
   const carteMorteObligatoire = peutAgir && etat.ma_main.length === 1;
 
   el("btn-action-etaler").disabled = !peutAgir || etat.je_suis_etale || carteMorteObligatoire;
   el("btn-action-rajouter").disabled = !peutAgir || !etat.je_suis_etale || carteMorteObligatoire;
-  el("btn-action-finir-sec").disabled = !peutAgir || etat.je_suis_etale || carteMorteObligatoire;
-  el("btn-action-finir-sec").hidden = etat.je_suis_etale;
   el("btn-action-defausser").disabled = !peutAgir || !carteSelectionneeMain;
 
   if (carteSelectionneeMain) {
     el("jeu-aide-action").textContent = peutAgir
-      ? "Carte sélectionnée — touche \"Défausser\" pour confirmer, ou les flèches pour la déplacer."
-      : "Carte sélectionnée — touche les flèches pour la déplacer dans ta main.";
+      ? "Carte sélectionnée — touche \"Défausser\" pour confirmer, ou déplace-la avec les flèches / en la faisant glisser."
+      : "Carte sélectionnée — déplace-la avec les flèches, ou en la faisant glisser dans ta main.";
   } else if (carteMorteObligatoire) {
     el("jeu-aide-action").textContent = "Il ne te reste qu'une carte : sélectionne-la puis défausse-la pour terminer la manche.";
   } else {
-    el("jeu-aide-action").textContent = !monTour ? "" : (!etat.a_pioche_ce_tour ? "Pioche une carte pour commencer ton tour." : "");
+    if (!monTour) {
+      el("jeu-aide-action").textContent = "";
+    } else if (!etat.a_pioche_ce_tour) {
+      el("jeu-aide-action").textContent = piocheEpuisee && etat.defausse_count > 0
+        ? "La pioche est épuisée : si tu pioches dedans, la défausse est retournée (sans mélange) pour former une nouvelle pioche."
+        : "Pioche une carte pour commencer ton tour.";
+    } else {
+      el("jeu-aide-action").textContent = "";
+    }
   }
 
   // Barre de réordonnancement (flèches)
   el("barre-reordonner").hidden = !carteSelectionneeMain;
 
   // Main (dans l'ordre choisi par le joueur)
+  // Si un glissé-déposé est en cours pendant qu'un nouvel état arrive (ex :
+  // l'adversaire joue), on l'abandonne proprement : les cartes vont être
+  // redessinées.
+  annulerDragMain();
   const mainDiv = el("jeu-main");
   mainDiv.innerHTML = "";
   mainOrdonnee(etat).forEach((carte) => {
@@ -496,9 +512,13 @@ function rendreTable(etat) {
       selectionnee: carteSelectionneeMain === carte.id,
     });
     carteEl.addEventListener("click", () => {
+      // Un glissé-déposé vient de se terminer sur cette carte : ce n'est pas
+      // un "clic" pour la sélectionner.
+      if (Date.now() < ignorerClicMainJusqua) return;
       carteSelectionneeMain = (carteSelectionneeMain === carte.id) ? null : carte.id;
       rendreTable(dernierEtat);
     });
+    brancherGlisserDeposerMain(carteEl, carte.id);
     mainDiv.appendChild(carteEl);
   });
 }
@@ -508,10 +528,6 @@ el("btn-piocher-pioche").addEventListener("click", () => {
 });
 el("btn-piocher-defausse").addEventListener("click", () => {
   socket.emit("piocher", { code: monCode, source: "defausse" });
-});
-
-el("btn-action-finir-sec").addEventListener("click", () => {
-  socket.emit("finir_sec", { code: monCode });
 });
 
 // AJOUT : flux de défausse inversé, comme demandé — on choisit d'abord la
@@ -548,6 +564,163 @@ function deplacerCarteSelectionnee(direction) {
 }
 el("btn-carte-gauche").addEventListener("click", () => deplacerCarteSelectionnee(-1));
 el("btn-carte-droite").addEventListener("click", () => deplacerCarteSelectionnee(1));
+
+// -----------------------------------------------------------------------
+// Glisser-déposer pour réorganiser sa main
+// -----------------------------------------------------------------------
+// À la souris : on attrape la carte et on la glisse (dès 6 px de mouvement).
+// Au doigt : appui LONG (~0,25 s) sur la carte, puis glisser — un simple
+// balayage rapide continue de faire défiler la main horizontalement, sans
+// jamais déplacer une carte par erreur. Un petit trait doré montre où la
+// carte va s'insérer, et la main défile toute seule quand on approche d'un
+// bord.
+
+let dragMain = null; // { id, el, dernierX, marqueur, raf } pendant un glissé actif
+let ignorerClicMainJusqua = 0;
+
+const SEUIL_GLISSE_SOURIS = 6;
+const DELAI_APPUI_LONG = 260;
+const TOLERANCE_APPUI_LONG = 10;
+
+// Pendant un glissé au doigt, on empêche le navigateur de faire défiler la
+// page (sinon il "vole" le geste). Écouteur non passif, enregistré une fois.
+window.addEventListener("touchmove", (evt) => {
+  if (dragMain) evt.preventDefault();
+}, { passive: false });
+
+function annulerDragMain() {
+  if (!dragMain) return;
+  cancelAnimationFrame(dragMain.raf);
+  if (dragMain.marqueur) dragMain.marqueur.remove();
+  detruireFantome(dragMain.el);
+  dragMain = null;
+}
+
+function calculerInsertionMain(clientX) {
+  const autres = Array.from(el("jeu-main").querySelectorAll(".carte"))
+    .filter((c) => c.dataset.id !== dragMain.id);
+  let index = 0;
+  for (const c of autres) {
+    const r = c.getBoundingClientRect();
+    if (clientX > r.left + r.width / 2) index += 1; else break;
+  }
+  return { index, autres };
+}
+
+function afficherMarqueurInsertion(index, autres) {
+  const conteneur = el("jeu-main");
+  if (!dragMain.marqueur) {
+    const m = document.createElement("div");
+    m.className = "marqueur-insertion";
+    conteneur.appendChild(m);
+    dragMain.marqueur = m;
+  }
+  const ref = autres[0];
+  let gauche = 0;
+  if (autres.length > 0) {
+    if (index < autres.length) {
+      gauche = autres[index].offsetLeft - 5;
+    } else {
+      const derniere = autres[autres.length - 1];
+      gauche = derniere.offsetLeft + derniere.offsetWidth + 3;
+    }
+  }
+  dragMain.marqueur.style.left = gauche + "px";
+  dragMain.marqueur.style.top = (ref ? ref.offsetTop : 0) + "px";
+  dragMain.marqueur.style.height = (ref ? ref.offsetHeight : 60) + "px";
+}
+
+function mettreAJourInsertionMain(clientX) {
+  const { index, autres } = calculerInsertionMain(clientX);
+  afficherMarqueurInsertion(index, autres);
+}
+
+function boucleAutoDefilementMain() {
+  if (!dragMain) return;
+  const conteneur = el("jeu-main");
+  const r = conteneur.getBoundingClientRect();
+  const ZONE = 56;
+  const VITESSE_MAX = 16;
+  let v = 0;
+  if (dragMain.dernierX < r.left + ZONE) {
+    v = -Math.min(VITESSE_MAX, Math.ceil((r.left + ZONE - dragMain.dernierX) / 4));
+  } else if (dragMain.dernierX > r.right - ZONE) {
+    v = Math.min(VITESSE_MAX, Math.ceil((dragMain.dernierX - (r.right - ZONE)) / 4));
+  }
+  if (v !== 0) {
+    conteneur.scrollLeft += v;
+    mettreAJourInsertionMain(dragMain.dernierX);
+  }
+  dragMain.raf = requestAnimationFrame(boucleAutoDefilementMain);
+}
+
+function brancherGlisserDeposerMain(carteEl, carteId) {
+  let depart = null;
+  let minuteur = null;
+
+  function activer(evt) {
+    clearTimeout(minuteur);
+    depart.actif = true;
+    try { carteEl.setPointerCapture(depart.pointerId); } catch (e) { /* ignore */ }
+    demarrerFantome(carteEl, evt);
+    dragMain = { id: carteId, el: carteEl, dernierX: evt.clientX, marqueur: null, raf: 0 };
+    if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) { /* ignore */ } }
+    mettreAJourInsertionMain(evt.clientX);
+    dragMain.raf = requestAnimationFrame(boucleAutoDefilementMain);
+  }
+
+  carteEl.addEventListener("pointerdown", (evt) => {
+    if (evt.pointerType === "mouse" && evt.button !== 0) return;
+    depart = {
+      x: evt.clientX, y: evt.clientY, pointerId: evt.pointerId,
+      tactile: evt.pointerType !== "mouse", actif: false,
+    };
+    if (depart.tactile) {
+      const point = { clientX: evt.clientX, clientY: evt.clientY };
+      minuteur = setTimeout(() => { if (depart && !depart.actif) activer(point); }, DELAI_APPUI_LONG);
+    } else {
+      try { carteEl.setPointerCapture(evt.pointerId); } catch (e) { /* ignore */ }
+    }
+  });
+
+  carteEl.addEventListener("pointermove", (evt) => {
+    if (!depart || evt.pointerId !== depart.pointerId) return;
+    if (!depart.actif) {
+      const distance = Math.hypot(evt.clientX - depart.x, evt.clientY - depart.y);
+      if (depart.tactile) {
+        // Le doigt bouge avant la fin de l'appui long : c'est un défilement.
+        if (distance > TOLERANCE_APPUI_LONG) { clearTimeout(minuteur); depart = null; }
+      } else if (distance > SEUIL_GLISSE_SOURIS) {
+        activer(evt);
+      }
+      return;
+    }
+    if (!dragMain) return;
+    dragMain.dernierX = evt.clientX;
+    deplacerFantome(evt);
+    mettreAJourInsertionMain(evt.clientX);
+  });
+
+  function terminer(evt, annule) {
+    clearTimeout(minuteur);
+    if (!depart) return;
+    const etaitActif = depart.actif;
+    depart = null;
+    if (!etaitActif) return;
+    ignorerClicMainJusqua = Date.now() + 120;
+    if (!dragMain) return;
+    const { index, autres } = calculerInsertionMain(evt.clientX !== undefined ? evt.clientX : dragMain.dernierX);
+    annulerDragMain();
+    if (annule) return;
+    const ids = autres.map((c) => c.dataset.id);
+    ids.splice(index, 0, carteId);
+    ordreMainIds = ids;
+    if (dernierEtat) rendreTable(dernierEtat);
+  }
+  carteEl.addEventListener("pointerup", (evt) => terminer(evt, false));
+  carteEl.addEventListener("pointercancel", (evt) => terminer(evt, true));
+  carteEl.addEventListener("contextmenu", (evt) => evt.preventDefault());
+}
 
 // -----------------------------------------------------------------------
 // Modale : S'étaler
@@ -599,7 +772,9 @@ function rendreModaleEtaler() {
     const tailleVoulue = composant[1];
     const boite = document.createElement("div");
     boite.className = "groupe-etalement cliquable";
-    boite.innerHTML = `<div class="groupe-etalement__titre">${typeComposant} (${groupeIds.length} / ${tailleVoulue} carte${tailleVoulue > 1 ? "s" : ""})</div>`;
+    const nb = groupeIds.length;
+    const assez = nb >= tailleVoulue;
+    boite.innerHTML = `<div class="groupe-etalement__titre${assez ? " groupe-etalement__titre--ok" : ""}">${typeComposant} — ${nb} carte${nb > 1 ? "s" : ""} (minimum ${tailleVoulue})</div>`;
     const zoneCartes = document.createElement("div");
     zoneCartes.className = "groupe-etalement__cartes";
 
@@ -916,9 +1091,11 @@ socket.on("resultat_mene", (data) => {
   if (modaleRajouterOuverte) { modaleRajouterOuverte = false; choixPositionRajout = null; el("modale-rajouter").hidden = true; }
   carteSelectionneeMain = null;
 
-  const bonusTxt = data.bonus_fini_sec ? " (fini sec, points doublés !)" : "";
+  const bonusTxt = data.bonus_d_un_coup
+    ? " · Fini d'un coup (étalement puis dernière carte dans le même tour) : points doublés pour qui ne s'était pas étalé !"
+    : "";
   el("resultat-titre").textContent = `${data.gagnant} remporte la manche !`;
-  const detailTxt = `${data.gagnant} : 0 point · ` + data.details_perdants.map((p) => `${p.nom} +${p.points}`).join(" · ");
+  const detailTxt = `${data.gagnant} : 0 point · ` + data.details_perdants.map((p) => `${p.nom} +${p.points}${p.double ? " (doublé)" : ""}`).join(" · ");
   el("resultat-detail").textContent = detailTxt + bonusTxt;
 
   const liste = el("resultat-classement");

@@ -88,7 +88,6 @@
     <div class="barre-actions">
       <button id="btn-action-etaler" class="bouton bouton--contour">S'étaler</button>
       <button id="btn-action-rajouter" class="bouton bouton--contour">Rajouter sur la table</button>
-      <button id="btn-action-finir-sec" class="bouton bouton--contour" title="Si toute ta main forme exactement les groupes du contrat, tu peux tout révéler d'un coup sans jamais t'être étalé (points de l'adversaire doublés).">Terminer (main cachée)</button>
       <button id="btn-action-defausser" class="bouton bouton--or" disabled>Défausser</button>
       <span id="jeu-aide-action" class="aide-action"></span>
     </div>
@@ -98,6 +97,7 @@
       <button id="btn-carte-droite" class="bouton bouton--contour bouton--icone" title="Déplacer cette carte vers la droite">▶</button>
     </div>
     <div id="jeu-main" class="main-cartes"></div>
+    <p class="astuce astuce--petite">Pour changer une carte de place : fais-la glisser (sur téléphone : appui long, puis glisse).</p>
   </footer>
 </section>
 
@@ -105,7 +105,7 @@
 <div id="modale-etaler" class="voile" hidden>
   <div class="modale">
     <h2>Composer ton étalement</h2>
-    <p class="astuce">Contrat demandé : <strong id="etaler-description"></strong>. Touche une carte de ta main puis touche le groupe où la poser.</p>
+    <p class="astuce">Contrat demandé : <strong id="etaler-description"></strong>. Touche une carte de ta main puis touche le groupe où la poser. Un groupe peut contenir plus de cartes que le minimum demandé.</p>
 
     <div id="etaler-groupes" class="etaler-groupes"></div>
 
