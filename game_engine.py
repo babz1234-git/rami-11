@@ -276,23 +276,29 @@ class Partie:
             # la suite (le moteur en a besoin pour les rajouts ultérieurs et
             # pour distinguer un vrai "2" d'un joker) — peu importe l'ordre
             # dans lequel le joueur les avait déposées.
+            # De même pour un brelan : les jokers sont intercalés autour des
+            # cartes réelles (jamais deux de suite), ex. 9♣ + 2 jokers ->
+            # Joker 9♣ Joker. Chaque groupe mémorise aussi son TYPE (brelan /
+            # suite) : c'est lui, et non une devinette sur les cartes, qui
+            # décide ensuite des règles de rajout (9♣ + 2 jokers est un brelan
+            # ici, mais pourrait aussi être une suite dans un autre contrat).
             groupes_ranges = []
             for (type_voulu, _), groupe in zip(CONTRATS[self.niveau_actuel], groupes_proposes):
                 if type_voulu == "suite":
-                    groupes_ranges.append(normaliser_suite(groupe) or list(groupe))
+                    cartes_rangees = normaliser_suite(groupe) or list(groupe)
                 else:
-                    groupes_ranges.append(list(groupe))
-            groupes_proposes = groupes_ranges
+                    cartes_rangees = normaliser_brelan(groupe)
+                groupes_ranges.append((type_voulu, cartes_rangees))
 
-            for groupe in groupes_proposes:
+            for _, groupe in groupes_ranges:
                 for carte in groupe:
                     if carte in joueur_actuel.main:
                         joueur_actuel.main.remove(carte)
 
             # AJOUT : chaque groupe posé mémorise qui l'a étalé, pour que
             # l'affichage puisse regrouper le tapis par "zone" de joueur.
-            for groupe in groupes_proposes:
-                self.tapis.append({"proprietaire": joueur_actuel.nom, "cartes": groupe})
+            for type_voulu, groupe in groupes_ranges:
+                self.tapis.append({"proprietaire": joueur_actuel.nom, "cartes": groupe, "type": type_voulu})
             self.log(f"{joueur_actuel.nom} a validé son contrat et s'est étalé !")
             return True, None
         else:
@@ -328,6 +334,12 @@ class Partie:
 
         carte = joueur_actuel.main[index_carte_main]
         groupe_cible = self.tapis[index_groupe_tapis]["cartes"]
+        # CORRECTION (captures du 17/12) : on applique les règles du TYPE du
+        # groupe (mémorisé à l'étalement), sans jamais tester "est-ce que ça
+        # ferait aussi un brelan / une suite ?". Avant, un brelan 9♣ + 2 jokers
+        # était pris pour une suite au rajout : on pouvait lui ajouter un
+        # 3e joker (Joker 9♣ Joker Joker), avec deux jokers côte à côte.
+        type_groupe = type_groupe_tapis(self.tapis[index_groupe_tapis])
 
         groupe_test = groupe_cible + [carte]
         nouvelle_taille = len(groupe_test)
@@ -335,8 +347,8 @@ class Partie:
         position_effective = "fin"
         valide = False
 
-        if brelan_valide(groupe_test, nouvelle_taille):
-            valide = True
+        if type_groupe == "brelan":
+            valide = brelan_valide(groupe_test, nouvelle_taille)
         else:
             # CORRECTION : un groupe déjà posé est, par construction, déjà
             # une suite valide SANS trou interne ouvert (tous les trous ont
@@ -368,15 +380,19 @@ class Partie:
                 self.tapis[index_groupe_tapis]["cartes"].insert(0, carte_jetee)
             else:
                 self.tapis[index_groupe_tapis]["cartes"].append(carte_jetee)
+            if type_groupe == "brelan":
+                # Un brelan n'a pas de "bout" : on re-range les jokers pour
+                # qu'aucun ne soit à côté d'un autre.
+                self.tapis[index_groupe_tapis]["cartes"] = normaliser_brelan(self.tapis[index_groupe_tapis]["cartes"])
             print(f"Rajout réussi ! {carte} a été ajoutée.")
             self.log(f"{joueur_actuel.nom} a rajouté {carte_jetee} sur le tapis.")
             return True, None
         else:
             print("Rajout impossible : la carte ne rentre pas dans ce groupe.")
-            if carte.valeur in (0, 2) and not _groupe_est_brelan(groupe_cible):
+            if carte.valeur in (0, 2) and type_groupe != "brelan":
                 raison = diagnostiquer_rajout_joker(groupe_cible, carte, position)
             else:
-                raison = diagnostiquer_rajout_carte_reelle(groupe_cible, carte)
+                raison = diagnostiquer_rajout_carte_reelle(groupe_cible, carte, type_groupe)
             return False, raison or "Cette carte ne peut pas être ajoutée à ce groupe."
 
     def positions_rajout_possibles(self, index_carte_main, index_groupe_tapis):
@@ -394,6 +410,11 @@ class Partie:
 
         carte = joueur_actuel.main[index_carte_main]
         groupe_cible = self.tapis[index_groupe_tapis]["cartes"]
+        if type_groupe_tapis(self.tapis[index_groupe_tapis]) == "brelan":
+            # Un brelan n'a pas de côté : s'il accepte la carte, on ne propose
+            # qu'une seule "position" pour ne jamais poser la question avant/après.
+            ok = brelan_valide(groupe_cible + [carte], len(groupe_cible) + 1)
+            return {"debut": False, "fin": ok}
         return {
             "debut": _extension_suite_ok(groupe_cible, carte, "debut"),
             "fin": _extension_suite_ok(groupe_cible, carte, "fin"),
@@ -583,38 +604,43 @@ def _sequence_valide_depuis_valeurs(valeurs_triees, nb_jokers):
     return bool(_placements_sequence(valeurs_triees, nb_jokers))
 
 
+def _analyser_brelan(cartes):
+    """Lit un groupe comme un brelan. Renvoie (valeur, cartes_reelles,
+    cartes_jokers) ou None si ce n'est pas un brelan valide.
+
+    Règles :
+    - les cartes "normales" (ni Joker ni "2") doivent toutes avoir la même
+      valeur ; les Jokers et les "2" jouent alors le rôle de jokers ;
+    - EXCEPTION (brelan de 2) : s'il n'y a AUCUNE carte normale, les "2" sont de
+      vraies cartes (ce sont bien les mêmes cartes, donc elles peuvent se
+      toucher) et seuls les Jokers restent des jokers. Un groupe fait
+      UNIQUEMENT de Jokers n'est jamais un brelan ;
+    - deux jokers ne doivent jamais se toucher : avec R cartes réelles il y a
+      R+1 emplacements (avant, entre, après), donc au plus R+1 jokers."""
+    normales = [c for c in cartes if c.valeur not in (0, 2)]
+    if normales:
+        valeur = normales[0].valeur
+        if any(c.valeur != valeur for c in normales):
+            return None
+        reelles = normales
+        jokers = [c for c in cartes if c.valeur in (0, 2)]
+    else:
+        deux = [c for c in cartes if c.valeur == 2]
+        if not deux:
+            return None  # que des jokers (ou rien) : pas de valeur de brelan
+        valeur = 2
+        reelles = deux
+        jokers = [c for c in cartes if c.valeur == 0]
+
+    if len(jokers) > len(reelles) + 1:
+        return None
+    return valeur, reelles, jokers
+
+
 def brelan_valide(liste_cartes, taille_voulue):
     if len(liste_cartes) < taille_voulue:
         return False
-
-    jokers = []
-    cartes_normales = []
-
-    for carte in liste_cartes:
-        if carte.valeur == 0 or carte.valeur == 2:
-            jokers.append(carte)
-        else:
-            cartes_normales.append(carte)
-
-    if len(cartes_normales) > 0:
-        valeur_reference = cartes_normales[0].valeur
-        for carte in cartes_normales:
-            if carte.valeur != valeur_reference:
-                return False
-
-    # CORRECTION : comme pour les suites, deux jokers ne doivent jamais se
-    # retrouver côte à côte. Un brelan n'a pas d'ordre imprimé sur la table,
-    # mais on peut toujours se représenter les cartes réelles posées avec un
-    # "emplacement" avant, entre chaque paire, et après : avec R cartes
-    # réelles, ça fait R+1 emplacements, donc au plus R+1 jokers (au-delà, au
-    # moins deux jokers doivent forcément partager un même emplacement, donc
-    # se toucher). Ça corrige au passage un cas limite : un groupe qui ne
-    # contiendrait QUE des jokers (R=0) n'est plus jamais valide pour une
-    # taille de 3+ (max 1 joker autorisé quand R=0).
-    if len(jokers) > len(cartes_normales) + 1:
-        return False
-
-    return True
+    return _analyser_brelan(liste_cartes) is not None
 
 
 def suite_valide(liste_cartes, taille_voulue):
@@ -879,6 +905,44 @@ def normaliser_suite(cartes):
 # règles.
 # =========================================================================
 
+def normaliser_brelan(cartes):
+    """AJOUT : range un brelan valide pour qu'aucun joker (Joker ou "2" qui en
+    joue le rôle) ne soit à côté d'un autre joker : les jokers sont intercalés
+    autour des cartes réelles (ex. 9♣ + 2 jokers -> Joker 9♣ Joker). Si l'ordre
+    donné par le joueur convient déjà, on le garde tel quel. Les cartes réelles
+    (y compris les "2" d'un brelan de 2) peuvent, elles, se toucher."""
+    lecture = _analyser_brelan(cartes)
+    if lecture is None:
+        return list(cartes)
+    _, reelles, jokers = lecture
+    ids_jokers = {id(c) for c in jokers}
+
+    def sans_jokers_voisins(sequence):
+        return not any(
+            id(a) in ids_jokers and id(b) in ids_jokers
+            for a, b in zip(sequence, sequence[1:])
+        )
+
+    if sans_jokers_voisins(cartes):
+        return list(cartes)
+
+    # R cartes réelles -> R+1 emplacements pour un joker : d'abord les deux
+    # bouts (avant la 1ère, après la dernière), puis l'intérieur.
+    nb = len(reelles)
+    ordre_emplacements = [0, nb] + list(range(1, nb))
+    par_emplacement = {}
+    for joker, emplacement in zip(jokers, ordre_emplacements):
+        par_emplacement[emplacement] = joker
+
+    resultat = []
+    for i in range(nb + 1):
+        if i in par_emplacement:
+            resultat.append(par_emplacement[i])
+        if i < nb:
+            resultat.append(reelles[i])
+    return resultat
+
+
 def _nom_valeur_conceptuelle(v):
     # La valeur 14 n'existe pour aucune carte réelle : c'est la façon interne
     # de représenter "l'As utilisé en carte haute, après le Roi".
@@ -943,7 +1007,8 @@ def diagnostiquer_brelan(cartes, taille_voulue):
     if len(cartes) < taille_voulue:
         return f"il faut au moins {taille_voulue} cartes pour ce brelan (tu en as {len(cartes)}) — tu peux en mettre plus, mais pas moins."
 
-    jokers = [c for c in cartes if c.valeur in (0, 2)]
+    jokers_purs = [c for c in cartes if c.valeur == 0]
+    deux = [c for c in cartes if c.valeur == 2]
     normales = [c for c in cartes if c.valeur not in (0, 2)]
 
     if normales:
@@ -951,12 +1016,22 @@ def diagnostiquer_brelan(cartes, taille_voulue):
         if len(valeurs_distinctes) > 1:
             exemples = " et ".join(_nom_valeur_conceptuelle(v) for v in valeurs_distinctes)
             return f"un brelan doit être composé de cartes de même valeur (hors jokers) : tu mélanges {exemples}."
+        nb_reelles = len(normales)
+        nb_jokers = len(jokers_purs) + len(deux)
+        precision = ""
+    elif deux:
+        # Brelan de 2 : les "2" sont de vraies cartes, seuls les Jokers jouent le rôle de jokers.
+        nb_reelles = len(deux)
+        nb_jokers = len(jokers_purs)
+        precision = " (ici ce sont les 2 qui sont les vraies cartes)"
+    else:
+        return "un brelan ne peut pas être fait uniquement de jokers : il faut au moins une carte réelle (ou des 2)."
 
-    if len(jokers) > len(normales) + 1:
+    if nb_jokers > nb_reelles + 1:
         return (
-            f"trop de jokers pour ce brelan : avec {len(normales)} carte{'s' if len(normales) != 1 else ''} "
-            f"réelle{'s' if len(normales) != 1 else ''}, impossible de placer {len(jokers)} joker(s) sans "
-            f"que deux d'entre eux ne se touchent."
+            f"trop de jokers pour ce brelan : avec {nb_reelles} carte{'s' if nb_reelles != 1 else ''} "
+            f"réelle{'s' if nb_reelles != 1 else ''}{precision}, impossible de placer {nb_jokers} joker(s) sans "
+            f"que deux d'entre eux ne se touchent (les 2 comptent comme des jokers dans un brelan d'une autre valeur)."
         )
 
     return None  # ne devrait pas arriver si on appelle ça après un échec confirmé
@@ -1046,6 +1121,15 @@ def diagnostiquer_etalement(niveau_actuel, groupes_proposes):
     return " ".join(messages) if messages else None
 
 
+def type_groupe_tapis(entree):
+    """AJOUT : "brelan" ou "suite" pour un groupe posé sur la table. Le type est
+    mémorisé à l'étalement (on sait toujours ce que le contrat demandait) ;
+    l'ancienne devinette à partir des cartes ne sert qu'en secours."""
+    if entree.get("type") in ("brelan", "suite"):
+        return entree["type"]
+    return "brelan" if _groupe_est_brelan(entree["cartes"]) else "suite"
+
+
 def _groupe_est_brelan(groupe):
     # AJOUT : même définition que estGroupeBrelan() côté app.js — basée sur
     # les cartes SANS AMBIGUÏTÉ (ni Joker, ni "2"), pour rester cohérent avec
@@ -1054,24 +1138,28 @@ def _groupe_est_brelan(groupe):
     return len(sans_ambiguite) >= 2 and all(c.valeur == sans_ambiguite[0].valeur for c in sans_ambiguite)
 
 
-def diagnostiquer_rajout_carte_reelle(groupe_cible, carte):
-    """Explique pourquoi une carte RÉELLE (ni Joker, ni "2") ne peut
-    rejoindre `groupe_cible` déjà posé sur la table — qu'elle ait été
-    essayée en 'debut' ou en 'fin' (les deux ont déjà échoué à ce stade)."""
-    if _groupe_est_brelan(groupe_cible):
-        normales = [c for c in groupe_cible if c.valeur not in (0, 2)]
-        nom_brelan = _nom_valeur_conceptuelle(normales[0].valeur)
-        jokers = [c for c in groupe_cible if c.valeur in (0, 2)]
+def diagnostiquer_rajout_carte_reelle(groupe_cible, carte, type_groupe=None):
+    """Explique pourquoi `carte` ne peut pas rejoindre `groupe_cible` déjà posé
+    sur la table (pour une suite : qu'elle ait été essayée en 'debut' ou en
+    'fin', les deux ont déjà échoué à ce stade). `type_groupe` ("brelan" ou
+    "suite") est celui mémorisé à l'étalement."""
+    if type_groupe is None:
+        type_groupe = type_groupe_tapis({"cartes": groupe_cible})
+    if type_groupe == "brelan":
+        lecture = _analyser_brelan(groupe_cible)
+        if lecture is None:
+            return "Ce brelan n'est pas valide : impossible d'y ajouter une carte."
+        valeur, reelles, jokers = lecture
+        nom_brelan = _nom_valeur_conceptuelle(valeur)
         if carte.valeur in (0, 2):
-            # CORRECTION : un Joker ou un "2" ajouté à un brelan sert de joker,
-            # il n'a pas à "avoir la valeur du brelan". Le vrai motif du refus
-            # est le nombre de jokers déjà présents.
+            # Un Joker ou un "2" ajouté à un brelan sert de joker (sauf un "2"
+            # dans un brelan de 2, qui est une vraie carte et passe toujours).
             return (
-                f"Ce brelan de {nom_brelan} contient déjà {len(jokers)} joker(s) (jokers et 2 compris) pour "
-                f"{len(normales)} carte(s) réelle(s) : c'est le maximum (un joker de plus que de cartes "
+                f"Ce brelan de {nom_brelan} contient déjà {len(jokers)} joker(s) (jokers et 2 compris, sauf dans un "
+                f"brelan de 2) pour {len(reelles)} carte(s) réelle(s) : c'est le maximum (un joker de plus que de cartes "
                 f"réelles). Un joker de plus se retrouverait à côté d'un autre joker, ce qui est interdit."
             )
-        if carte.valeur != normales[0].valeur:
+        if carte.valeur != valeur:
             return f"Ce groupe est un brelan de {nom_brelan} : {carte} ne peut pas s'y ajouter (il faut un {nom_brelan}, ou un joker)."
         return "Il y a déjà trop de jokers dans ce brelan pour en ajouter un de plus sans qu'ils ne se touchent."
 

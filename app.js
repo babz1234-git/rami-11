@@ -133,7 +133,35 @@ function afficherErreurCiblee(message) {
 // désormais sur les cartes SANS AMBIGUÏTÉ (ni Joker, ni "2") : si elles ont
 // toutes la même valeur, c'est un brelan ; si elles ont des valeurs
 // différentes, c'est forcément une suite (jamais l'inverse).
-function ordonnerPourAffichage(cartes) {
+// Filet de sécurité d'affichage d'un brelan dont le serveur aurait laissé deux
+// jokers côte à côte (ne devrait jamais arriver : le serveur range les brelans à
+// l'étalement et à chaque rajout). Avec R cartes réelles il y a R+1 emplacements
+// pour un joker : d'abord les deux bouts, puis l'intérieur.
+function intercalerJokers(cartes) {
+  const voisins = cartes.some((c, i) => i > 0 && c.joker && cartes[i - 1].joker);
+  if (!voisins) return cartes;
+  const reelles = cartes.filter((c) => !c.joker);
+  const jokers = cartes.filter((c) => c.joker);
+  const nb = reelles.length;
+  if (nb === 0) return cartes;
+  const ordre = [0, nb];
+  for (let i = 1; i < nb; i++) ordre.push(i);
+  const parEmplacement = {};
+  const enTrop = [];
+  jokers.forEach((j, k) => { if (k < ordre.length) parEmplacement[ordre[k]] = j; else enTrop.push(j); });
+  const resultat = [];
+  for (let i = 0; i <= nb; i++) {
+    if (parEmplacement[i]) resultat.push(parEmplacement[i]);
+    if (i < nb) resultat.push(reelles[i]);
+  }
+  return resultat.concat(enTrop);
+}
+
+function ordonnerPourAffichage(cartes, typeGroupe) {
+  // Dès que le serveur donne le type du groupe (brelan / suite), l'ordre des
+  // cartes est celui qu'il a rangé (jokers jamais côte à côte) : on l'affiche tel quel.
+  if (typeGroupe === "suite") return cartes;
+  if (typeGroupe === "brelan") return intercalerJokers(cartes);
   const sansAmbiguite = cartes.filter((c) => c.valeur !== 0 && c.valeur !== 2);
   const estBrelan = sansAmbiguite.length >= 2 && sansAmbiguite.every((c) => c.valeur === sansAmbiguite[0].valeur);
   if (!estBrelan) return cartes; // suite, ou cas trop ambigu (quasi jamais en pratique) : ordre inchangé
@@ -449,7 +477,7 @@ function rendreTable(etat) {
     groupesDuJoueur.forEach((groupe) => {
       const groupeDiv = document.createElement("div");
       groupeDiv.className = "groupe-tapis";
-      ordonnerPourAffichage(groupe.cartes).forEach((carte) => groupeDiv.appendChild(creerElementCarte(carte, { miniature: true })));
+      ordonnerPourAffichage(groupe.cartes, groupe.type).forEach((carte) => groupeDiv.appendChild(creerElementCarte(carte, { miniature: true })));
       groupesDiv.appendChild(groupeDiv);
     });
     zoneDiv.appendChild(groupesDiv);
@@ -927,7 +955,8 @@ function tenterRajout(carteId, indexGroupe) {
 
   el("rajouter-erreur").textContent = "";
 
-  if (carteData.joker && groupe.cartes.length > 0 && !estGroupeBrelan(groupe.cartes)) {
+  const groupeEstBrelan = groupe.type ? groupe.type === "brelan" : estGroupeBrelan(groupe.cartes);
+  if (carteData.joker && groupe.cartes.length > 0 && !groupeEstBrelan) {
     // CORRECTION : on ne propose plus systématiquement le choix "avant /
     // après" — on demande d'abord au serveur, sans rien modifier, si chaque
     // côté est réellement possible. S'il n'y a nulle part où ce joker peut
@@ -1031,7 +1060,7 @@ function rendreModaleRajouter() {
       const boite = document.createElement("div");
       boite.className = "groupe-tapis cliquable";
       boite.dataset.index = index;
-      ordonnerPourAffichage(groupe.cartes).forEach((carte) => boite.appendChild(creerElementCarte(carte, { miniature: true })));
+      ordonnerPourAffichage(groupe.cartes, groupe.type).forEach((carte) => boite.appendChild(creerElementCarte(carte, { miniature: true })));
       boite.addEventListener("click", () => {
         if (!carteEnAttenteRajouter) {
           el("rajouter-erreur").textContent = "Touche d'abord une carte de ta main.";

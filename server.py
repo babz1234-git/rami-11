@@ -80,6 +80,20 @@ def diffuser_lobby(code):
     socketio.emit("etat_lobby", etat_lobby(salle), room=code)
 
 
+def _cartes_du_groupe_pour_client(groupe):
+    """Cartes d'un groupe posé, prêtes pour le JSON. Détail d'affichage : dans un
+    brelan de 2, les "2" sont de VRAIES cartes (pas des jokers), donc on ne leur
+    met pas l'étoile "joker" sur la table."""
+    cartes = [c.to_dict() for c in groupe["cartes"]]
+    if ge.type_groupe_tapis(groupe) == "brelan":
+        lecture = ge._analyser_brelan(groupe["cartes"])
+        if lecture and lecture[0] == 2:
+            for d in cartes:
+                if d["valeur"] == 2:
+                    d["joker"] = False
+    return cartes
+
+
 def etat_pour(partie, pseudo):
     """Construit l'état de jeu du point de vue d'un joueur précis :
     il voit sa propre main en détail, mais seulement le nombre de cartes
@@ -99,7 +113,14 @@ def etat_pour(partie, pseudo):
         "defausse_top": partie.defausse[-1].to_dict() if partie.defausse else None,
         "defausse_count": len(partie.defausse),
         "tapis": [
-            {"proprietaire": groupe["proprietaire"], "cartes": [c.to_dict() for c in groupe["cartes"]]}
+            {
+                "proprietaire": groupe["proprietaire"],
+                "cartes": _cartes_du_groupe_pour_client(groupe),
+                # AJOUT : "brelan" ou "suite", mémorisé à l'étalement — l'interface
+                # s'en sert pour ne pas deviner le type d'un groupe ambigu
+                # (ex. 9♣ + 2 jokers) et pour savoir s'il faut demander avant/après.
+                "type": ge.type_groupe_tapis(groupe),
+            }
             for groupe in partie.tapis
         ],
         "joueurs": [j.to_dict_public() for j in partie.joueurs],

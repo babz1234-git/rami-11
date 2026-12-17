@@ -107,7 +107,7 @@ Suite à tes précisions détaillées sur les règles exactes, j'ai comparé cha
 point à ce qui était codé. Bonne nouvelle : la plupart des mécaniques
 correspondaient déjà très exactement à ta description, sans rien à changer :
 
-- Les 2 comme jokers, les brelans utilisables avec des cartes du même rang
+- Les 2 comme jokers, les brelans utilisables avec des cartes du même rang (exception depuis le 17 décembre : un brelan de 2 seuls est valide, voir section 13)
   venant des 2 paquets différents (ex : 5 pique + 5 pique + 5 cœur), les
   suites qui doivent être d'une seule couleur, le choix pioche/défausse à
   chaque tour, le barème de points (têtes/10, 2/20, joker/50) : déjà corrects,
@@ -551,3 +551,71 @@ Tests : moteur (cas de tes captures + 6 000 mains aléatoires contre une
 vérification indépendante), puis navigateur (étalements, rajouts, messages,
 pioche retournée, règle "d'un coup", glisser-déposer à la souris ET au doigt
 simulé), et rejeu des scénarios des passes précédentes.
+
+
+## 13. Corrections du 17 décembre (7e passe)
+
+**1. Brelan de 2 seuls : maintenant valide (capture 16:35, "2 brelans de 4").**
+Le moteur comptait TOUS les 2 comme des jokers dans un brelan, donc 2♠ 2♠ 2♣ 2♦
+ressemblait à "4 jokers sans carte réelle" et était refusé. La règle que tu as
+donnée : un brelan de 2 est un brelan de vraies cartes (ce sont les mêmes
+cartes, elles ont le droit de se toucher). Dans `brelan_valide`, s'il n'y a AUCUNE
+carte normale dans le groupe, les 2 sont des vraies cartes et seuls les Jokers
+restent des jokers. Un groupe fait UNIQUEMENT de Jokers reste refusé, avec un
+message dédié ("un brelan ne peut pas être fait uniquement de jokers").
+Exemples : 2-2-2 valide ; 2-2-Joker valide ; 2-Joker-Joker valide (Joker 2
+Joker) ; Joker-Joker-Joker refusé ; 2-2-2-5 refusé (le 5 est la seule vraie
+carte, les 2 y sont des jokers : 3 jokers pour 1 carte réelle). Sur la table,
+les 2 d'un brelan de 2 n'ont plus l'étoile "joker" puisque ce sont de vraies
+cartes. Rajouts sur un brelan de 2 : un autre 2 passe toujours ; un Joker passe
+tant qu'il n'y a pas plus de jokers que de vraies cartes + 1 ; un 5 est refusé
+avec le message "ce groupe est un brelan de 2".
+
+**2. Le bug des captures 16:02 / 16:03 : Joker 9♣ Joker Joker sur la table.**
+Le groupe 9♣ + 2 jokers est un BRELAN valide (2 jokers pour 1 carte réelle). Mais
+le moteur ne gardait pas le type des groupes posés et le devinait à partir des
+cartes : avec une seule carte réelle, 9♣ Joker Joker était pris pour une SUITE,
+où le moteur ne regardait que la carte du bord (le 9♣, une vraie carte) pour
+accepter un 3e joker, sans vérifier que le groupe entier restait valide. Il
+suffisait donc d'ajouter un joker pour obtenir 3 jokers pour 1 carte réelle, donc
+forcément deux jokers côte à côte.
+Correction de fond : chaque groupe posé mémorise désormais son TYPE (brelan ou
+suite), connu au moment de l'étalement grâce au contrat. Le rajout applique
+uniquement les règles de ce type, sans jamais deviner. Au passage, ça corrige un
+défaut voisin : on ne peut plus ajouter un 9♥ à une suite en trèfle en le prenant
+pour un brelan.
+Ta règle ("il n'y a qu'une règle sur les jokers : jamais deux à côté, et par joker
+j'entends les 2 et les Jokers") est donc appliquée partout : dans un brelan avec
+R cartes réelles, au plus R+1 jokers/2 (jokers du brelan de 2 exceptés, voir
+point 1) ; dans une suite, un seul joker par bout et un seul par trou.
+Pour la capture 16:05 (2♥ ajouté au groupe Joker 9 Joker) : le refus était bon
+(un 2 est un joker) ; il l'est toujours, avec le message du bon type de groupe
+("ce brelan de 9 contient déjà 2 joker(s)..." ou, pour une suite, "un joker à
+chaque bout").
+
+**3. Jokers de part et d'autre du 9, rangés à l'étalement (capture 16:02).**
+Comme pour les suites (point 3 de la section 12), les brelans sont maintenant
+RANGÉS à l'étalement : peu importe l'ordre où tu as posé 9♣, Joker, Joker dans la
+fenêtre "S'étaler", le groupe apparaît sur la table sous la forme Joker 9♣ Joker
+(les jokers intercalés autour des cartes réelles : d'abord les deux bouts, puis
+l'intérieur). Si l'ordre que tu as posé convient déjà, il est conservé. Le même
+rangement est refait après chaque rajout sur un brelan. L'affichage utilise le
+type envoyé par le serveur, avec un filet de sécurité côté navigateur si jamais
+deux jokers se retrouvaient côte à côte.
+Une suite 9♣ + 2 jokers (contrat de suites) est, elle, rangée Joker 9♣ Joker
+(8-9-10), la seule disposition valide.
+
+**4. Question : "quand la pioche est vide, tu remets comment la nouvelle pioche ?"**
+(inchangé depuis la section 12, point 6, rappelé ici). Au moment où quelqu'un
+clique sur la pioche alors qu'elle est vide, TOUTE la défausse est retournée
+sans être mélangée pour former la nouvelle pioche : la carte défaussée en
+premier est piochée en premier, la dernière défaussée est tout en bas. La
+défausse est alors vide jusqu'à la prochaine défausse.
+
+Tests : moteur (tes captures, 20 000 mains aléatoires contre une définition
+indépendante du brelan : zéro divergence ; 3 000 rajouts aléatoires : jamais de
+groupe invalide ni de jokers voisins), navigateur avec de vrais clics (étalement
+de la capture 16:35, brelan 9♣ + 2 jokers rangé, 3e joker et 2♥ refusés sans
+question avant/après, vrai 9 accepté, brelan de 2), et rejeu de tous les
+scénarios des passes précédentes. J'ai aussi remis à jour trois attentes de mes
+anciens tests qui dataient d'avant la section 12.
